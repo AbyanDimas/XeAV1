@@ -28,6 +28,7 @@ LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS))
 DEPS     := $(LIB_OBJS:.o=.d)
 DYLIB    := $(BUILD)/XeAV1.dylib
 BUNDLE   := $(BUILD)/XeAV1.bundle
+LOADER   := $(BUILD)/XeAV1Ldr
 KEXT     := $(BUILD)/XeAV1.kext
 TEST_BIN := $(BUILD)/test_av1_parser $(BUILD)/test_vt_av1 $(BUILD)/test_kext_policy
 
@@ -42,13 +43,15 @@ KEXT_CXXFLAGS := -arch x86_64 -std=c++17 -O2 -g -fapple-kext -fno-exceptions -fn
                  -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
                  -I$(MACKERNELSDK)/Headers -I$(LILU_RES) -IKext
 
-.PHONY: all lib bundle kext tests test clean dist
+.PHONY: all lib bundle loader kext tests test clean dist
 
-all: lib bundle tests
+all: lib bundle loader tests
 
 lib: $(DYLIB)
 
 bundle: $(BUNDLE)/Contents/MacOS/XeAV1 $(BUNDLE)/Contents/Info.plist
+
+loader: $(LOADER)
 
 kext: $(KEXT)/Contents/MacOS/XeAV1 $(KEXT)/Contents/Info.plist
 
@@ -74,6 +77,12 @@ $(BUNDLE)/Contents/MacOS/XeAV1: $(LIB_OBJS)
 $(BUNDLE)/Contents/Info.plist: Bundle/Info.plist
 	@$(MKDIR) $(dir $@)
 	cp $< $@
+
+$(LOADER): Loader/xe_av1_loader.c
+	@$(MKDIR) $(dir $@)
+	$(CC) -O2 -arch x86_64 -mmacosx-version-min=13.0 -Wall -Wextra -Werror \
+		-dynamiclib -install_name @loader_path/XeAV1Ldr -headerpad_max_install_names \
+		$< -o $@
 
 $(BUILD)/Kext/kern_start.o: Kext/kern_start.cpp Kext/kern_av1_policy.hpp
 	@$(MKDIR) $(dir $@)
@@ -104,10 +113,12 @@ $(BUILD)/test_vt_av1: Tests/test_vt_av1.cpp Tests/test_vectors.h Src/xe_av1_vt.h
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -Wl,-rpath,@executable_path Tests/test_vt_av1.cpp $(DYLIB) -o $@
 
 dist: all kext
-	@$(MKDIR) $(BUILD)/dist/XeAV1-v$(VERSION)
+	@$(MKDIR) $(BUILD)/dist/XeAV1-v$(VERSION)/Tools
 	cp -R $(KEXT) $(BUILD)/dist/XeAV1-v$(VERSION)/
 	cp -R $(BUNDLE) $(BUILD)/dist/XeAV1-v$(VERSION)/
 	cp $(DYLIB) $(BUILD)/dist/XeAV1-v$(VERSION)/
+	cp $(LOADER) $(BUILD)/dist/XeAV1-v$(VERSION)/
+	cp Tools/install.sh Tools/mtl_dep.py $(BUILD)/dist/XeAV1-v$(VERSION)/Tools/
 	cp README.md LICENSE $(BUILD)/dist/XeAV1-v$(VERSION)/
 	cd $(BUILD)/dist && zip -ry -q XeAV1-v$(VERSION)-macOS.zip XeAV1-v$(VERSION)
 	cd $(BUILD)/dist && shasum -a 256 XeAV1-v$(VERSION)-macOS.zip > SHA256SUMS

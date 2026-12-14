@@ -879,8 +879,9 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
     if (s.enable_restoration && !fh.all_lossless && !fh.allow_intrabc) {
         bool uses_lr = false, uses_chroma_lr = false;
         int num_planes = s.mono_chrome ? 1 : 3;
+        static const uint8_t kRemapLrType[4] = {0, 3, 1, 2};
         for (int i = 0; i < num_planes; i++) {
-            uint8_t t = (uint8_t)br.f(2);
+            uint8_t t = kRemapLrType[br.f(2) & 3u];
             fh.lr_type[i] = t;
             if (t != 0) {
                 uses_lr = true;
@@ -978,7 +979,7 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
             int mx = 1 << abs_bits;
             int r = (fh.primary_ref_frame == AV1_PRIMARY_REF_NONE ? round : prev_ref.wm[ref].wmmat[idx]) >> prec_diff;
             int v = br.decodeSignedSubexpWithRef(-mx, mx + 1, r - sub);
-            fh.wm[ref].wmmat[idx] = (v << prec_diff);
+            fh.wm[ref].wmmat[idx] = ((v + sub) << prec_diff);
         };
         for (int ref = 0; ref < AV1_REFS_PER_FRAME; ref++) {
             uint8_t type = 0;

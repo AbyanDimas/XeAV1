@@ -23,7 +23,13 @@ struct DpbFrameResource {
     AccelBuf surfUV;
     AccelBuf mvBuf;
     AccelBuf cdfBuf;
+    uint32_t activeCdfId = 0;
+    std::shared_ptr<DpbFrameResource> cdfOwner;
     AccelBuf segIdBuf;
+    uint32_t activeSegId = 0;
+    uint32_t activeSegMiCols = 0;
+    uint32_t activeSegMiRows = 0;
+    std::shared_ptr<DpbFrameResource> segOwner;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t mi_cols = 0;

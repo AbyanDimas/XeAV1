@@ -388,7 +388,7 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
 
     if (!allocBuf(mv_bytes, cur->mvBuf)) return false;
     if (!allocBuf(XEAV1_CDF_TABLE_BYTES, cur->cdfBuf)) return false;
-    if (fh.seg_enabled && !allocBuf(seg_bytes, cur->segIdBuf)) return false;
+    if (fh.seg_enabled && fh.seg_update_map && !allocBuf(seg_bytes, cur->segIdBuf)) return false;
 
     // Optional IntraBC decoded output buffer (requires multiple of 8 dimensions)
     CVPixelBufferRef intrabc_pb = nullptr;
@@ -634,24 +634,46 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
         // CDF initialization & backward adaptation buffers
         uint8_t q_ctx = (fh.base_q_idx <= 20) ? 0 : (fh.base_q_idx <= 60 ? 1 : (fh.base_q_idx <= 120 ? 2 : 3));
         uint32_t cdf_init_id = cdf_default_[q_ctx].id;
-        if (!is_intra_only && fh.primary_ref_slot < AV1_NUM_REF_FRAMES && dpb_[fh.primary_ref_slot] &&
-            dpb_[fh.primary_ref_slot]->cdfBuf.id) {
-            cdf_init_id = dpb_[fh.primary_ref_slot]->cdfBuf.id;
+        std::shared_ptr<DpbFrameResource> cdf_init_owner;
+        if (!is_intra_only && fh.primary_ref_slot < AV1_NUM_REF_FRAMES && dpb_[fh.primary_ref_slot]) {
+            auto &pslot = dpb_[fh.primary_ref_slot];
+            if (pslot->activeCdfId) {
+                cdf_init_id = pslot->activeCdfId;
+                cdf_init_owner = pslot->cdfOwner ? pslot->cdfOwner : pslot;
+            } else if (pslot->cdfBuf.id) {
+                cdf_init_id = pslot->cdfBuf.id;
+                cdf_init_owner = pslot;
+            }
         }
+        cur->activeCdfId = fh.disable_frame_end_update_cdf ? cdf_init_id : cur->cdfBuf.id;
+        cur->cdfOwner = fh.disable_frame_end_update_cdf ? cdf_init_owner : nullptr;
         relocs.add(base + 27, cdf_init_id, 0, false);
         relocs.add(base + 30, cur->cdfBuf.id, 0, true);
 
+        uint32_t seg_read_id = 0;
+        std::shared_ptr<DpbFrameResource> seg_read_owner;
         if (fh.seg_enabled && (fh.seg_temporal_update || !fh.seg_update_map) &&
             fh.primary_ref_slot < AV1_NUM_REF_FRAMES) {
             auto &pslot = dpb_[fh.primary_ref_slot];
-            if (pslot && pslot->seg_enabled && pslot->segIdBuf.id &&
-                pslot->mi_cols == cur->mi_cols && pslot->mi_rows == cur->mi_rows) {
-                relocs.add(base + 33, pslot->segIdBuf.id, 0, true);
+            if (pslot && pslot->activeSegId &&
+                pslot->activeSegMiCols == cur->mi_cols && pslot->activeSegMiRows == cur->mi_rows) {
+                seg_read_id = pslot->activeSegId;
+                seg_read_owner = pslot->segOwner ? pslot->segOwner : pslot;
+                relocs.add(base + 33, seg_read_id, 0, true);
                 seg_stream_in = true;
             }
         }
         if (fh.seg_enabled && fh.seg_update_map && cur->segIdBuf.id) {
             relocs.add(base + 36, cur->segIdBuf.id, 0, true);
+            cur->activeSegId = cur->segIdBuf.id;
+            cur->activeSegMiCols = cur->mi_cols;
+            cur->activeSegMiRows = cur->mi_rows;
+            cur->segOwner = nullptr;
+        } else if (fh.seg_enabled && seg_read_id) {
+            cur->activeSegId = seg_read_id;
+            cur->activeSegMiCols = cur->mi_cols;
+            cur->activeSegMiRows = cur->mi_rows;
+            cur->segOwner = seg_read_owner;
         }
         relocs.add(base + 56, cur->mvBuf.id, 0, true);
 

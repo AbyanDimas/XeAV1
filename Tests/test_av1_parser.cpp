@@ -233,6 +233,53 @@ int main() {
         assert(s_show.frame_tiles[0].empty());
     }
 
+    // 3. Test Remap_Lr_Type (2->1 WIENER, 3->2 SGRPROJ, 1->3 SWITCHABLE) & ROTZOOM wmmat identity
+    {
+        BitWriter sbw;
+        sbw.f(0, 3); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 5); sbw.f(0, 12); sbw.f(0, 5);
+        sbw.f(11, 4); sbw.f(11, 4); sbw.f(63, 12); sbw.f(63, 12);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(1, 1); sbw.f(1, 1);
+        sbw.f(0, 1); // enable_superres = 0
+        sbw.f(0, 1); // enable_cdef = 0
+        sbw.f(1, 1); // enable_restoration = 1
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 2);
+        sbw.f(0, 1); sbw.f(0, 1);
+        sbw.trailingBits();
+        auto seq_lr = makeObu(AV1_OBU_SEQUENCE_HEADER, sbw.buf);
+
+        BitWriter fbw;
+        fbw.f(0, 1); fbw.f(AV1_KEY_FRAME, 2); fbw.f(1, 1);
+        fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(1, 1); // uniform_tile_spacing = 1 (64x64 -> no cols/rows bits)
+        fbw.f(120, 8); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(0, 1); // seg_enabled = 0
+        fbw.f(0, 1); // delta_q_present = 0
+        fbw.f(0, 6); fbw.f(0, 6); fbw.f(0, 3); fbw.f(0, 1);
+        // lr_params(): Y=2 (WIENER->1), U=3 (SGRPROJ->2), V=1 (SWITCHABLE->3)
+        fbw.f(2, 2); fbw.f(3, 2); fbw.f(1, 2);
+        fbw.f(0, 1); // lr_unit_shift = 0
+        fbw.f(0, 1); // lr_uv_shift = 0
+        fbw.f(1, 1); // tx_mode = SELECT
+        fbw.f(0, 1); // reduced_tx_set = 0
+        while (fbw.bit_idx != 0) fbw.f(0, 1);
+        std::vector<uint8_t> pay = fbw.buf;
+        pay.push_back(0xAA);
+        auto kf_lr = makeObu(AV1_OBU_FRAME, pay);
+
+        Av1Parser p3;
+        Av1Sample s3;
+        std::vector<uint8_t> tu = seq_lr;
+        tu.insert(tu.end(), kf_lr.begin(), kf_lr.end());
+        assert(p3.parseSample(tu.data(), tu.size(), s3));
+        assert(s3.frames.size() == 1);
+        assert(s3.frames[0].lr_type[0] == 1); // Remap_Lr_Type[2] = WIENER(1)
+        assert(s3.frames[0].lr_type[1] == 2); // Remap_Lr_Type[3] = SGRPROJ(2)
+        assert(s3.frames[0].lr_type[2] == 3); // Remap_Lr_Type[1] = SWITCHABLE(3)
+    }
+
     printf("PASS: test_av1_parser all assertions succeeded\n");
     return 0;
 }

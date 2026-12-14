@@ -128,7 +128,7 @@ def make_keyframe_obu(w: int, h: int, base_q: int, tx_mode_select: bool, tile_co
     bw.f(0, 1)  # frame_size_override_flag = 0
     bw.f(0, 8)  # order_hint = 0
     bw.f(0, 1)  # render_and_frame_size_different = 0
-    bw.f(0, 1)  # disable_frame_end_update_cdf = 0
+    bw.f(1, 1)  # disable_frame_end_update_cdf = 1 (also exercises non-updated CDF inheritance in Inter test)
     bw.f(1, 1)  # uniform_tile_spacing_flag = 1
     if max_tile_cols_log2 > 0:
         if tile_cols_log2 > 0:

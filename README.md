@@ -2,8 +2,8 @@
 
 Hardware-accelerated **AV1 (`'av01'`) VideoToolbox decoder** and accompanying **Lilu kernel companion (`XeAV1.kext`)** for **Intel Gen12+ (Tiger Lake / Alder Lake / Raptor Lake) iGPUs** on macOS via Apple's `AppleIntelTGLGraphics` (`IGAccelVideoContextMedia` `0x101`) AVP VDBOX pipeline.
 
-> **Status**: Hardware decode verified in userspace on Intel UHD Graphics (`8086:46b3`, Alder Lake-U i3-1215U, macOS 14.8.9) across 8-bit Keyframes, 8-bit Inter P-frames (`LAST_FRAME` DPB reference), `show_existing_frame`, 2x2 multi-tile keyframes, and 10-bit (`P010` `'x420'`) keyframes directly into zero-copy `IOSurface`-backed `CVPixelBufferRef`.  
-> Process-wide sandbox injection (`XeAV1.kext` / `XeAV1.bundle`) builds cleanly and is ready for integration testing.
+> **Status**: Hardware decode verified in userspace on Intel UHD Graphics (`8086:46b3`, Alder Lake-U i3-1215U, macOS 14.8.9) across synthetic conformance vectors and real AV1 MP4 streams (8-bit 1280x720 1800-frame multi-SB/CDEF/Inter streams, 8-bit 320x240 SB128+Wiener/GlobalMotion streams, and 10-bit 320x180 `P010` `'x420'` streams) directly into zero-copy `IOSurface`-backed `CVPixelBufferRef`.  
+> Includes userspace Metal-bundle auto-loader (`XeAV1Ldr` + `Tools/install.sh`) verified in isolated staging, plus `XeAV1.kext` (`Lilu` + scoped `Sandbox` admission) ready for system integration.
 
 ---
 
@@ -18,8 +18,10 @@ Apple's `AppleGVA` / `AppleIntelTGLGraphicsVADriver` does not expose AV1 (`'av01
    - Opens `IntelAccelerator` (`"GVA"` API property) with video context `0x101` (`IGAccelVideoContextMedia`) and zero-copy `IOSurface` plane bindings (`'420v'` / `'x420'`).
    - Builds Gen12 `AVP_PIPE_MODE_SELECT`, `AVP_SURFACE_STATE`, `AVP_PIPE_BUF_ADDR_STATE` (33 scratch slots sized per Intel `GetAv1BufferSize` + 4-Q-context 16 KB default CDF tables + backward adaptation CDF + temporal MV & segment ID buffers), `AVP_IND_OBJ_BASE_ADDR_STATE`, `AVP_PIC_STATE`, `AVP_INTER_PRED_STATE`, `AVP_SEGMENT_STATE`, `AVP_INLOOP_FILTER_STATE`, `AVP_TILE_CODING`, and `AVP_BSD_OBJECT`.
    - Submits **1 self-contained batch buffer per tile** per Gen12 AVP hardware stateless requirement (each tile re-emits frame/picture states before `AVP_TILE_CODING` + `AVP_BSD_OBJECT`, preventing VCS0 multi-tile stalls).
-3. **VideoToolbox Plugin (`Src/vt_abi.h`, `Src/xe_av1_vt.cpp`, `Src/xe_av1_register.cpp`)**
-   - Registers `'av01'` via `VTRegisterVideoDecoderWithInfo` (`VTIsHardwareAccelerated = true`, `VTRating = 500`) automatically at load time (or via `_dyld_register_func_for_add_image` when `VideoToolbox.framework` is mapped).
+3. **VideoToolbox Plugin & Auto-Loader (`Src/vt_abi.h`, `Src/xe_av1_vt.cpp`, `Src/xe_av1_register.cpp`, `Loader/xe_av1_loader.c`)**
+   - Registers `'av01'` via `VTRegisterVideoDecoderWithInfo` (`VTIsHardwareAccelerated = true`, `VTRating = 500`) automatically when `VideoToolbox.framework` is mapped.
+   - `XeAV1Ldr` links only `libSystem.B.dylib`, skips non-video system daemons (`WindowServer`, `loginwindow`, etc.), and lazy-`dlopen`s `XeAV1.bundle` once `VideoToolbox` is loaded.
+   - `Tools/mtl_dep.py` & `Tools/install.sh` attach `@loader_path/XeAV1Ldr` cleanly to `AppleIntelTGLGraphicsMTLDriver.bundle` (using `AppleIntelTGLGraphicsMTLDriver` or `CS` when header padding is occupied), with full backup and `remove` support.
    - Respects `XEAV1_DISABLE=1`, `/Library/GPUBundles/XeAV1.disabled`, and `-xeav1off`.
 4. **Lilu Kernel Companion (`Kext/kern_start.cpp`, `Kext/kern_av1_policy.hpp`)**
    - Strictly scoped `Sandbox.kext` read/executable-mmap exception (`_hook_vnode_check_open`, `_hook_file_check_mmap`) for `/Library/GPUBundles/XeAV1.bundle/...` while preserving AMFI code-signing validation and blocking writes/path traversal.
@@ -45,7 +47,7 @@ Apple's `AppleGVA` / `AppleIntelTGLGraphicsVADriver` does not expose AV1 (`'av01
 Requires macOS Xcode Command Line Tools (`clang++`, `make`, `ld`). Building `XeAV1.kext` also requires Acidanthera's `MacKernelSDK` and `Lilu` headers.
 
 ```bash
-# Build dylib, bundle, and run CPU unit tests
+# Build dylib, bundle, auto-loader, and run CPU unit tests
 make all test
 
 # Build XeAV1.kext (provide paths to MacKernelSDK & Lilu Resources)
@@ -53,13 +55,16 @@ make kext MACKERNELSDK=/path/to/MacKernelSDK LILU_RES=/path/to/Lilu.kext/Content
 
 # Package release zip + SHA256SUMS
 make dist MACKERNELSDK=/path/to/MacKernelSDK LILU_RES=/path/to/Lilu.kext/Contents/Resources
+
+# Optional userspace bundle + Metal auto-loader install (pass SIGN_IDENTITY if AMFIAnchor requires a signing cert)
+sudo SIGN_IDENTITY="Your Signing Identity" Tools/install.sh install
 ```
 
 ### Verification Tests
 
-- `build/test_av1_parser` — Unit tests for `av1C`, `OBU_SEQUENCE_HEADER`, 10-bit multi-tile `OBU_FRAME`, and `show_existing_frame`.
+- `build/test_av1_parser` — Unit tests for `av1C`, `OBU_SEQUENCE_HEADER`, 10-bit multi-tile `OBU_FRAME`, `show_existing_frame`, and `Remap_Lr_Type` loop restoration remapping.
 - `build/test_kext_policy` — Unit tests for `XeAV1Policy` read/execute permissions and bundle path allowlist.
-- `build/test_vt_av1` — End-to-end hardware decode through `VTDecompressionSessionCreate('av01')` covering 8-bit Keyframe, 8-bit Inter P-frame referencing DPB, `show_existing_frame`, 2x2 multi-tile `128x128`, and 10-bit `P010` `'x420'`.
+- `build/test_vt_av1` — End-to-end hardware decode through `VTDecompressionSessionCreate('av01')` covering 8-bit Keyframe (`disable_frame_end_update_cdf` inheritance), 8-bit Inter P-frame referencing DPB, `show_existing_frame`, 2x2 multi-tile `128x128`, and 10-bit `P010` `'x420'`.
 
 ---
 

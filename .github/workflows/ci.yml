@@ -50,11 +50,12 @@ jobs:
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
         run: |
-          make bundle kext VERSION="${VERSION#v}"
+          make bundle loader kext VERSION="${VERSION#v}"
           plutil -lint build/XeAV1.kext/Contents/Info.plist build/XeAV1.bundle/Contents/Info.plist
-          file build/XeAV1.kext/Contents/MacOS/XeAV1 build/XeAV1.bundle/Contents/MacOS/XeAV1 build/XeAV1.dylib
+          file build/XeAV1.kext/Contents/MacOS/XeAV1 build/XeAV1.bundle/Contents/MacOS/XeAV1 build/XeAV1.dylib build/XeAV1Ldr
           nm build/XeAV1.kext/Contents/MacOS/XeAV1 | grep -E " _kmod_info$| __realmain$| __start$"
           ! nm -u build/XeAV1.kext/Contents/MacOS/XeAV1 | grep -qE "chkstk_darwin|___memcpy_chk|___memmove_chk|DispatchE5IORPC"
+          ! otool -L build/XeAV1Ldr | grep -q "VideoToolbox"
 
       - name: Package Release Archive
         env:
