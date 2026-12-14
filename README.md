@@ -53,11 +53,19 @@ make all test
 # Build XeAV1.kext (provide paths to MacKernelSDK & Lilu Resources)
 make kext MACKERNELSDK=/path/to/MacKernelSDK LILU_RES=/path/to/Lilu.kext/Contents/Resources
 
-# Package release zip + SHA256SUMS
+# Package release zip, macOS .pkg installer, + SHA256SUMS
 make dist MACKERNELSDK=/path/to/MacKernelSDK LILU_RES=/path/to/Lilu.kext/Contents/Resources
 
-# Optional userspace bundle + Metal auto-loader install (pass SIGN_IDENTITY if AMFIAnchor requires a signing cert)
+# Or build only the .pkg userspace installer (stages XeAV1.bundle + XeAV1Ldr into /Library/Application Support/XeAV1)
+make pkg VERSION=1.0.3
+
+# Install userspace bundle + Metal auto-loader via GUI/CLI .pkg (or manually via Tools/install.sh)
+sudo installer -pkg build/dist/XeAV1-v1.0.3-macOS.pkg -target /
+# Or manual CLI install (auto-detects Software Signing / VP9 cert, or override with SIGN_IDENTITY=...):
 sudo SIGN_IDENTITY="Your Signing Identity" Tools/install.sh install
+
+# Uninstall / restore original GPU bundle files backed up under /Library/XeAV1-backup:
+sudo "/Library/Application Support/XeAV1/Tools/install.sh" remove
 ```
 
 ### Verification Tests

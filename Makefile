@@ -43,7 +43,7 @@ KEXT_CXXFLAGS := -arch x86_64 -std=c++17 -O2 -g -fapple-kext -fno-exceptions -fn
                  -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
                  -I$(MACKERNELSDK)/Headers -I$(LILU_RES) -IKext
 
-.PHONY: all lib bundle loader kext tests test clean dist
+.PHONY: all lib bundle loader kext tests test clean dist pkg
 
 all: lib bundle loader tests
 
@@ -112,7 +112,10 @@ $(BUILD)/test_kext_policy: Tests/test_kext_policy.cpp Kext/kern_av1_policy.hpp
 $(BUILD)/test_vt_av1: Tests/test_vt_av1.cpp Tests/test_vectors.h Src/xe_av1_vt.h $(DYLIB)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -Wl,-rpath,@executable_path Tests/test_vt_av1.cpp $(DYLIB) -o $@
 
-dist: all kext
+pkg: bundle loader
+	VERSION=$(VERSION) BUILD_DIR=$(BUILD) OUT_DIR=$(BUILD)/dist bash Tools/build_pkg.sh
+
+dist: all kext pkg
 	@$(MKDIR) $(BUILD)/dist/XeAV1-v$(VERSION)/Tools
 	cp -R $(KEXT) $(BUILD)/dist/XeAV1-v$(VERSION)/
 	cp -R $(BUNDLE) $(BUILD)/dist/XeAV1-v$(VERSION)/
@@ -121,7 +124,7 @@ dist: all kext
 	cp Tools/install.sh Tools/mtl_dep.py $(BUILD)/dist/XeAV1-v$(VERSION)/Tools/
 	cp README.md LICENSE $(BUILD)/dist/XeAV1-v$(VERSION)/
 	cd $(BUILD)/dist && zip -ry -q XeAV1-v$(VERSION)-macOS.zip XeAV1-v$(VERSION)
-	cd $(BUILD)/dist && shasum -a 256 XeAV1-v$(VERSION)-macOS.zip > SHA256SUMS
+	cd $(BUILD)/dist && shasum -a 256 XeAV1-v$(VERSION)-macOS.zip XeAV1-v$(VERSION)-macOS.pkg > SHA256SUMS
 
 clean:
 	rm -rf $(BUILD)

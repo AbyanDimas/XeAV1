@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+MTL_MACOS="/Library/GPUBundles/AppleIntelTGLGraphicsMTLDriver.bundle/Contents/MacOS"
+
+if [ ! -d "$MTL_MACOS" ]; then
+  echo "error: $MTL_MACOS not found. Install WhateverXe / Intel Gen12+ Metal GPU bundles first." >&2
+  exit 1
+fi
+
+if [ ! -f "$MTL_MACOS/AppleIntelTGLGraphicsMTLDriver" ] && [ ! -f "$MTL_MACOS/CS" ]; then
+  echo "error: neither AppleIntelTGLGraphicsMTLDriver nor CS found in $MTL_MACOS" >&2
+  exit 1
+fi

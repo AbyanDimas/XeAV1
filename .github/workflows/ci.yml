@@ -57,11 +57,14 @@ jobs:
           ! nm -u build/XeAV1.kext/Contents/MacOS/XeAV1 | grep -qE "chkstk_darwin|___memcpy_chk|___memmove_chk|DispatchE5IORPC"
           ! otool -L build/XeAV1Ldr | grep -q "VideoToolbox"
 
-      - name: Package Release Archive
+      - name: Package Release Archive & Installer (.pkg)
         env:
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
         run: |
           make dist VERSION="${VERSION#v}"
+          pkgutil --expand build/dist/XeAV1-v"${VERSION#v}"-macOS.pkg /tmp/xeav1-pkg-verify
+          lsbom -s /tmp/xeav1-pkg-verify/XeAV1-component.pkg/Bom | head -n 30
+          rm -rf /tmp/xeav1-pkg-verify
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -75,9 +78,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/SHA256SUMS --clobber
+            gh release upload "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/*.pkg build/dist/SHA256SUMS --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/SHA256SUMS \
+            gh release create "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/*.pkg build/dist/SHA256SUMS \
               --title "XeAV1 ${GITHUB_REF_NAME}" \
               --generate-notes
           fi

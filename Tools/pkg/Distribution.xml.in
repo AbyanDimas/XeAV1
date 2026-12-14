@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>XeAV1 GPU VideoToolbox Decoder v__VERSION__</title>
+    <organization>com.abyan.XeAV1</organization>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <options customize="never" require-scripts="false" hostArchitectures="x86_64" rootVolumeOnly="true"/>
+    <license file="LICENSE" mime-type="text/plain"/>
+    <pkg-ref id="com.abyan.XeAV1.installer"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.abyan.XeAV1.installer"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.abyan.XeAV1.installer" visible="false">
+        <pkg-ref id="com.abyan.XeAV1.installer"/>
+    </choice>
+    <pkg-ref id="com.abyan.XeAV1.installer" version="__VERSION__" auth="root" onConclusion="none">XeAV1-component.pkg</pkg-ref>
+</installer-gui-script>

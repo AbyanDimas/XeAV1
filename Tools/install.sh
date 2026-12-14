@@ -31,9 +31,28 @@ require_root() {
   fi
 }
 
+resolve_sign_identity() {
+  if [ -n "${SIGN_IDENTITY:-}" ]; then
+    echo "$SIGN_IDENTITY"
+    return
+  fi
+  local found="" console_user="" kc=""
+  console_user="$(stat -f '%Su' /dev/console 2>/dev/null || true)"
+  for kc in "/Library/Keychains/System.keychain" \
+            ${console_user:+"/Users/$console_user/Library/Keychains/login.keychain-db"}; do
+    [ -f "$kc" ] || continue
+    found="$(security find-identity -v -p codesigning "$kc" 2>/dev/null \
+      | sed -n 's/.*"\([^"]*\)".*/\1/p' \
+      | grep -iE 'VP9|XeAV1|WhateverXe|Software Signing' \
+      | head -n 1 || true)"
+    [ -n "$found" ] && break
+  done
+  echo "${found:--}"
+}
+
 sign_item() {
   local target="$1"
-  local id="${SIGN_IDENTITY:--}"
+  local id="${RESOLVED_SIGN_ID:-${SIGN_IDENTITY:--}}"
   codesign -f -s "$id" "$target"
 }
 
@@ -57,6 +76,8 @@ cmd_status() {
 
 cmd_install() {
   require_root
+  RESOLVED_SIGN_ID="$(resolve_sign_identity)"
+  echo "signing: $RESOLVED_SIGN_ID"
   local av1_bundle loader_bin dep_script strong_flag=""
   av1_bundle="$(resolve_payload XeAV1.bundle)"
   loader_bin="$(resolve_payload XeAV1Ldr)"
@@ -115,6 +136,7 @@ cmd_install() {
 
 cmd_remove() {
   require_root
+  RESOLVED_SIGN_ID="$(resolve_sign_identity)"
   rm -f "$LOADER_DST" "$DISABLE_FLAG"
   rm -rf "$AV1_BUNDLE_DST"
   for f in AppleIntelTGLGraphicsMTLDriver CS; do

@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+SUPPORT_DIR="/Library/Application Support/XeAV1"
+INSTALL_SH="$SUPPORT_DIR/Tools/install.sh"
+
+if [ ! -x "$INSTALL_SH" ]; then
+  echo "error: missing $INSTALL_SH" >&2
+  exit 1
+fi
+
+exec "$INSTALL_SH" install
