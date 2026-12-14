@@ -99,6 +99,20 @@ void onKextLoaded(void *, KernelPatcher &kp, size_t index, mach_vm_address_t add
     if (index != kSandboxInfo.loadIndex) return;
     if (!gSymbolsReady) return;
 
+    char force_sandbox[16] = {};
+    const bool force = PE_parse_boot_argn("-xeav1sandbox", force_sandbox, sizeof(force_sandbox));
+    if (!force) {
+        if (auto *root = IORegistryEntry::getRegistryRoot()) {
+            if (root->getProperty("WhateverXeGraphicsABI") != nullptr ||
+                root->getProperty("WhateverXeDataAccessSymbols") != nullptr) {
+                root->setProperty("XeAV1SandboxPolicy", false);
+                root->setProperty("XeAV1SandboxDeferredToWhateverXe", true);
+                SYSLOG("xeav1", "WhateverXe detected; deferring Sandbox hook to WhateverXe");
+                return;
+            }
+        }
+    }
+
     const auto openSym = kp.solveSymbol<mach_vm_address_t>(index, "_hook_vnode_check_open", address, size);
     kp.clearError();
     const auto mapSym = kp.solveSymbol<mach_vm_address_t>(index, "_hook_file_check_mmap", address, size);
