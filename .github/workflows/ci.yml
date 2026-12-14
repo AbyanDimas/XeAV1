@@ -75,9 +75,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" build/dist/* --clobber
+            gh release upload "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/SHA256SUMS --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" build/dist/* \
+            gh release create "${GITHUB_REF_NAME}" build/dist/*.zip build/dist/SHA256SUMS \
               --title "XeAV1 ${GITHUB_REF_NAME}" \
               --generate-notes
           fi
