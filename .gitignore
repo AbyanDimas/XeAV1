@@ -1,0 +1,8 @@
+build/
+deps/
+__pycache__/
+*.pyc
+*.dSYM
+*.o
+*.d
+.DS_Store

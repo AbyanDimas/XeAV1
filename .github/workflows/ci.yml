@@ -1,0 +1,78 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main, dev]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Verify XeAV1
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout XeAV1
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout MacKernelSDK
+        uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 05094e5e88cec7caedbfb35e8449ed0db94bf95b
+          path: deps/MacKernelSDK
+          persist-credentials: false
+
+      - name: Checkout Lilu
+        uses: actions/checkout@v4
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: deps/Lilu-repo
+          persist-credentials: false
+
+      - name: Prepare Lilu SDK
+        run: |
+          mkdir -p deps/Lilu
+          ln -s "$PWD/deps/Lilu-repo/Lilu/Headers" deps/Lilu/Headers
+          ln -s "$PWD/deps/Lilu-repo/Lilu/Library" deps/Lilu/Library
+
+      - name: Build & Run Unit Tests
+        run: |
+          make test
+
+      - name: Build Bundle, Dylib & Kext
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
+        run: |
+          make bundle kext VERSION="${VERSION#v}"
+          plutil -lint build/XeAV1.kext/Contents/Info.plist build/XeAV1.bundle/Contents/Info.plist
+          file build/XeAV1.kext/Contents/MacOS/XeAV1 build/XeAV1.bundle/Contents/MacOS/XeAV1 build/XeAV1.dylib
+          nm build/XeAV1.kext/Contents/MacOS/XeAV1 | grep -E " _kmod_info$| __realmain$| __start$"
+          ! nm -u build/XeAV1.kext/Contents/MacOS/XeAV1 | grep -qE "chkstk_darwin|___memcpy_chk|___memmove_chk|DispatchE5IORPC"
+
+      - name: Package Release Archive
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '1.0.0' }}
+        run: |
+          make dist VERSION="${VERSION#v}"
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: XeAV1-Artifacts
+          path: build/dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" build/dist/* \
+            --title "XeAV1 ${GITHUB_REF_NAME}" \
+            --generate-notes
