@@ -68,6 +68,28 @@ sudo SIGN_IDENTITY="Your Signing Identity" Tools/install.sh install
 
 ---
 
+## Proof of Concept (macOS 14.x / Intel Alder Lake-U Gen12 iGPU)
+
+All screenshots below are window-only captures taken directly on the target Intel Gen12 Hackintosh after installing `XeAV1.kext`, `XeAV1.bundle`, and `XeAV1Ldr`:
+
+- **YouTube `av01` Playback (Stats for Nerds — `av01.0.13M.08` itag `401`, 60fps):**
+
+  ![YouTube AV1 Stats for Nerds](Docs/poc/youtube-av01-stats.png)
+
+- **Google Chrome `chrome://gpu` — Video Acceleration (`Decode av1 profile main` up to `8192x8192`):**
+
+  ![Chrome GPU Video Acceleration AV1](Docs/poc/chrome-gpu-av1.png)
+
+- **Google Chrome `chrome://media-internals` — `VideoToolboxVideoDecoder` selected for `av1`:**
+
+  ![Chrome Media Internals VideoToolboxVideoDecoder AV1](Docs/poc/chrome-media-internals-av1.png)
+
+- **Kernel & Userspace Runtime (`com.abyan.XeAV1`, `XeAV1Supported = Yes`, `VTIsHardwareDecodeSupported('av01') = 1`, `IGAccelVideoContextMedia`):**
+
+  ![Terminal XeAV1 Hardware Verification](Docs/poc/terminal-xeav1-status.png)
+
+---
+
 ## Boot Arguments (`XeAV1.kext`)
 
 - `-xeav1off`: Disable `XeAV1.kext` completely.
