@@ -3,7 +3,7 @@
 Hardware-accelerated **AV1 (`'av01'`) VideoToolbox decoder** and accompanying **Lilu kernel companion (`XeAV1.kext`)** for **Intel Gen12+ (Tiger Lake / Alder Lake / Raptor Lake) iGPUs** on macOS via Apple's `AppleIntelTGLGraphics` (`IGAccelVideoContextMedia` `0x101`) AVP VDBOX pipeline.
 
 > **Status**: Hardware decode verified in userspace on Intel UHD Graphics (`8086:46b3`, Alder Lake-U i3-1215U, macOS 14.8.9) across synthetic conformance vectors and real AV1 MP4 streams (8-bit 1280x720 1800-frame multi-SB/CDEF/Inter streams, 8-bit 320x240 SB128+Wiener/GlobalMotion streams, and 10-bit 320x180 `P010` `'x420'` streams) directly into zero-copy `IOSurface`-backed `CVPixelBufferRef`.  
-> Includes userspace Metal-bundle auto-loader (`XeAV1Ldr` + `Tools/install.sh`) verified in isolated staging, plus `XeAV1.kext` (`Lilu` + scoped `Sandbox` admission) ready for system integration. Latest HP 14s-dq5xxx v1.0.5 verification notes and logs: [docs/hp14s-notes.md](docs/hp14s-notes.md).
+> Includes userspace Metal-bundle auto-loader (`XeAV1Ldr` + `Tools/install.sh`) verified in isolated staging, plus `XeAV1.kext` (`Lilu` + scoped `Sandbox` admission) ready for system integration. Latest HP 14s-dq5xxx v1.0.5 verification notes and logs: [Docs/hp14s-notes.md](Docs/hp14s-notes.md).
 
 ---
 
