@@ -175,7 +175,7 @@ bool AvpHwDecoder::bindIOSurfacePlane(IOSurfaceRef surf, uint32_t plane, uint32_
     memset(desc, 0, sizeof(desc));
     *(uint32_t *)(desc + 0x00) = 0x82u;
     *(uint16_t *)(desc + 0x08) = (uint16_t)w;
-    *(uint16_t *)(desc + 0x0a) = (uint16_t)(h >> plane);
+    *(uint16_t *)(desc + 0x0a) = (uint16_t)((h + (1u << plane) - 1u) >> plane);
     *(uint16_t *)(desc + 0x0c) = 1;
     *(uint16_t *)(desc + 0x20) = 0x101u;
     desc[0x23] = bpp;
@@ -264,16 +264,19 @@ CVPixelBufferRef AvpHwDecoder::acquirePixelBuffer(CVPixelBufferPoolRef vt_pool, 
     if (!own_pool_) {
         CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFDictionaryRef empty = CFDictionaryCreate(nullptr, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        int32_t f32 = (int32_t)fmt, wi = (int32_t)w, hi = (int32_t)h;
+        int32_t f32 = (int32_t)fmt, wi = (int32_t)w, hi = (int32_t)h, align = 64;
         CFNumberRef nf = CFNumberCreate(nullptr, kCFNumberSInt32Type, &f32);
         CFNumberRef nw = CFNumberCreate(nullptr, kCFNumberIntType, &wi);
         CFNumberRef nh = CFNumberCreate(nullptr, kCFNumberIntType, &hi);
+        CFNumberRef na = CFNumberCreate(nullptr, kCFNumberSInt32Type, &align);
         CFDictionarySetValue(attrs, kCVPixelBufferPixelFormatTypeKey, nf);
         CFDictionarySetValue(attrs, kCVPixelBufferWidthKey, nw);
         CFDictionarySetValue(attrs, kCVPixelBufferHeightKey, nh);
+        CFDictionarySetValue(attrs, kCVPixelBufferBytesPerRowAlignmentKey, na);
         CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, empty);
+        CFDictionarySetValue(attrs, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
         CVReturn r = CVPixelBufferPoolCreate(nullptr, nullptr, attrs, &own_pool_);
-        CFRelease(nf); CFRelease(nw); CFRelease(nh); CFRelease(empty); CFRelease(attrs);
+        CFRelease(na); CFRelease(nf); CFRelease(nw); CFRelease(nh); CFRelease(empty); CFRelease(attrs);
         if (r != kCVReturnSuccess || !own_pool_) return nullptr;
         own_pool_fmt_ = fmt; own_pool_w_ = w; own_pool_h_ = h;
     }
@@ -325,7 +328,9 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
                                CVPixelBufferRef *out_pb) {
     *out_pb = nullptr;
     if (!ctx_) return false;
-    if (fh.apply_grain) return false;
+    // Film grain synthesis is strictly post-decode display output (not stored in DPB,
+    // not used in loop filter or inter prediction). Decode the clean base frame rather
+    // than hard-failing YouTube AV1 streams that set film_grain_params_present.
     if (seq.seq_profile != 0 || seq.mono_chrome || !seq.subsampling_x || !seq.subsampling_y ||
         (seq.bit_depth != 8 && seq.bit_depth != 10)) {
         return false;
@@ -341,7 +346,8 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
         return true;
     }
 
-    if (tiles.empty() || !sample_data || !sample_size) return false;
+    if (tiles.empty() || !sample_data || !sample_size || sample_size > (256u * 1024u * 1024u)) return false;
+    if (!fh.frame_width || !fh.frame_height || !fh.upscaled_width) return false;
 
     uint32_t out_w = fh.upscaled_width;
     uint32_t out_h = fh.frame_height;
@@ -357,7 +363,9 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
         freeBuf(bs_buf_);
         if (!allocBuf(bs_needed, bs_buf_)) return false;
     }
+    if (!bs_buf_.cpu) return false;
     memcpy(bs_buf_.cpu, sample_data, sample_size);
+    memset(bs_buf_.cpu + sample_size, 0, 64u);
 
     auto cur = std::make_shared<DpbFrameResource>();
     cur->shared = shared_;
@@ -712,7 +720,7 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
             pcmd.DW3.AllowScreenContentToolsFlag = fh.allow_screen_content_tools ? 1 : 0;
             pcmd.DW3.ForceIntegerMvFlag = fh.force_integer_mv ? 1 : 0;
             pcmd.DW3.AllowWarpedMotionFlag = fh.allow_warped_motion ? 1 : 0;
-            pcmd.DW3.UseCdefFilterFlag = !(fh.all_lossless || fh.allow_intrabc || !seq.enable_cdef);
+            pcmd.DW3.UseCdefFilterFlag = !(fh.coded_lossless || fh.allow_intrabc || !seq.enable_cdef);
             pcmd.DW3.UseSuperResFlag = fh.use_superres ? 1 : 0;
             pcmd.DW3.FrameLevelLoopRestorationFilterEnableFlag =
                 (fh.lr_type[0] != 0 || fh.lr_type[1] != 0 || fh.lr_type[2] != 0) ? 1 : 0;
@@ -1049,12 +1057,19 @@ bool AvpHwDecoder::decodeFrame(const Av1SeqHeader &seq, const Av1FrameHeader &fh
         *(volatile uint32_t *)((uint8_t *)f1_ + fidx * 16u) = 1;
 
         uint8_t *sb = (uint8_t *)sb_base_;
+        uint32_t tok_dw = 3u + (uint32_t)relocs.ents.size() + 5u;
+        const size_t sb_needed = 0x18u + (size_t)(3u + tok_dw + 5u) * 4u;
+        if (!sb || sb_needed > sb_size_) {
+            all_ok = false;
+            break;
+        }
         *(uint64_t *)(sb + 0x10) = 0x20100u;
         uint32_t *sc = (uint32_t *)(sb + 0x18);
         sc[0] = 0x00030000u; sc[1] = 0; sc[2] = dbId; sc += 3;
-        uint32_t tok_dw = 3u + (uint32_t)relocs.ents.size() + 5u;
         sc[0] = 0x8200u | (tok_dw << 16); sc[1] = 0; sc[2] = 0;
-        memcpy(sc + 3, relocs.ents.data(), relocs.ents.size() * 4u);
+        if (!relocs.ents.empty()) {
+            memcpy(sc + 3, relocs.ents.data(), relocs.ents.size() * 4u);
+        }
         memset(sc + 3 + relocs.ents.size(), 0, 20);
         sc += tok_dw;
         sc[0] = 0x00038000u; sc[1] = fidx; sc[2] = fidx; sc += 3;

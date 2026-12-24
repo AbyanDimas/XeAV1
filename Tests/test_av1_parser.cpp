@@ -280,6 +280,156 @@ int main() {
         assert(s3.frames[0].lr_type[2] == 3); // Remap_Lr_Type[1] = SWITCHABLE(3)
     }
 
+    // 4. Test film_grain_params() with ncb=1, ncr=0 (must NOT read cr_mult/luma/offset)
+    {
+        BitWriter sbw;
+        sbw.f(0, 3); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 5); sbw.f(0, 12); sbw.f(0, 5);
+        sbw.f(11, 4); sbw.f(11, 4); sbw.f(63, 12); sbw.f(63, 12);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(1, 1); sbw.f(1, 1);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); // superres, cdef, restoration = 0
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 2); sbw.f(0, 1);
+        sbw.f(1, 1); // film_grain_params_present = 1
+        sbw.trailingBits();
+        auto seq_fg = makeObu(AV1_OBU_SEQUENCE_HEADER, sbw.buf);
+
+        BitWriter fbw;
+        fbw.f(0, 1); fbw.f(AV1_KEY_FRAME, 2); fbw.f(1, 1);
+        fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(1, 1); // uniform_tile_spacing = 1
+        fbw.f(120, 8); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(0, 1); // seg_enabled = 0
+        fbw.f(0, 1); // delta_q_present = 0
+        fbw.f(0, 6); fbw.f(0, 6); fbw.f(0, 3); fbw.f(0, 1);
+        fbw.f(1, 1); // tx_mode = SELECT
+        fbw.f(0, 1); // reduced_tx_set = 0
+        // film_grain_params(): apply_grain=1, seed, ny=0, cfl=0, ncb=1, ncr=0
+        fbw.f(1, 1); fbw.f(0x1234, 16);
+        fbw.f(0, 4); // ny = 0
+        fbw.f(0, 1); // chroma_scaling_from_luma = 0
+        fbw.f(1, 4); fbw.f(16, 8); fbw.f(32, 8); // ncb = 1 (1 point)
+        fbw.f(0, 4); // ncr = 0
+        fbw.f(0, 2); // grain_scaling_minus_8
+        fbw.f(0, 2); // ar_coeff_lag = 0 -> nuv_ar = 0
+        fbw.f(0, 2); fbw.f(0, 2); // ar_coeff_shift, grain_scale_shift
+        fbw.f(128, 8); fbw.f(64, 8); fbw.f(10, 9); // cb_mult, cb_luma_mult, cb_offset ONLY
+        fbw.f(0, 1); fbw.f(0, 1); // overlap, clip
+        while (fbw.bit_idx != 0) fbw.f(0, 1);
+        size_t expected_hdr_bytes = fbw.buf.size();
+        std::vector<uint8_t> pay = fbw.buf;
+        pay.push_back(0x55); // exact 1-byte tile payload
+        auto kf_fg = makeObu(AV1_OBU_FRAME, pay);
+
+        Av1Parser p4;
+        Av1Sample s4;
+        std::vector<uint8_t> tu = seq_fg;
+        tu.insert(tu.end(), kf_fg.begin(), kf_fg.end());
+        assert(p4.parseSample(tu.data(), tu.size(), s4));
+        assert(s4.frames.size() == 1);
+        assert(s4.frames[0].apply_grain);
+        assert(s4.frame_tiles[0].size() == 1);
+        assert(s4.frame_tiles[0][0].bs_size == 1);
+        assert(s4.frame_tiles[0][0].bs_offset == seq_fg.size() + 2u + expected_hdr_bytes);
+    }
+
+    // 5. Test CICP color metadata + OBU_METADATA HDR_CLL & HDR_MDCV parsing
+    {
+        BitWriter sbw;
+        sbw.f(0, 3); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 5); sbw.f(0, 12); sbw.f(0, 5);
+        sbw.f(11, 4); sbw.f(11, 4); sbw.f(63, 12); sbw.f(63, 12);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1);
+        sbw.f(1, 1); sbw.f(1, 1);
+        sbw.f(0, 1); sbw.f(0, 1); sbw.f(0, 1); // superres, cdef, restoration = 0
+        sbw.f(1, 1); // high_bitdepth = 1 (10-bit)
+        sbw.f(0, 1); // mono_chrome = 0
+        sbw.f(1, 1); // color_description_present_flag = 1
+        sbw.f(9, 8); // BT.2020 primaries
+        sbw.f(16, 8); // PQ transfer (ST 2084)
+        sbw.f(9, 8); // BT.2020 NCL matrix
+        sbw.f(0, 1); // video range
+        sbw.f(2, 2); // COLOCATED chroma sample position
+        sbw.f(0, 1); // separate_uv_delta_q = 0
+        sbw.f(0, 1); // film_grain_params_present = 0
+        sbw.trailingBits();
+        auto seq_hdr = makeObu(AV1_OBU_SEQUENCE_HEADER, sbw.buf);
+
+        std::vector<uint8_t> cll_pay = { 1, 0x03, 0xE8, 0x00, 0xFA }; // type=1, MaxCLL=1000, MaxFALL=250
+        auto obu_cll = makeObu(AV1_OBU_METADATA, cll_pay);
+
+        std::vector<uint8_t> mdcv_pay = {
+            2, // METADATA_TYPE_HDR_MDCV
+            0xB5, 0xC2, 0x4C, 0x7A, // R (x,y)
+            0x2B, 0x85, 0xC7, 0xAE, // G (x,y)
+            0x21, 0x47, 0x0C, 0xCC, // B (x,y)
+            0x50, 0x20, 0x54, 0x40, // WP (x,y)
+            0x00, 0x03, 0xE8, 0x00, // lum_max = 1000.0 cd/m^2 (24.8)
+            0x00, 0x00, 0x00, 0x10  // lum_min (18.14)
+        };
+        auto obu_mdcv = makeObu(AV1_OBU_METADATA, mdcv_pay);
+
+        BitWriter fbw;
+        fbw.f(0, 1); fbw.f(AV1_KEY_FRAME, 2); fbw.f(1, 1);
+        fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(1, 1); fbw.f(120, 8); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(0, 1); fbw.f(0, 1);
+        fbw.f(0, 6); fbw.f(0, 6); fbw.f(0, 3); fbw.f(0, 1);
+        fbw.f(1, 1); fbw.f(0, 1);
+        while (fbw.bit_idx != 0) fbw.f(0, 1);
+        std::vector<uint8_t> fpay = fbw.buf;
+        fpay.push_back(0xAA);
+        auto kf = makeObu(AV1_OBU_FRAME, fpay);
+
+        std::vector<uint8_t> tu = seq_hdr;
+        tu.insert(tu.end(), obu_cll.begin(), obu_cll.end());
+        tu.insert(tu.end(), obu_mdcv.begin(), obu_mdcv.end());
+        tu.insert(tu.end(), kf.begin(), kf.end());
+
+        Av1Parser p5;
+        Av1Sample s5;
+        assert(p5.parseSample(tu.data(), tu.size(), s5));
+        assert(p5.seq().bit_depth == 10);
+        assert(p5.seq().color_primaries == 9);
+        assert(p5.seq().transfer_characteristics == 16);
+        assert(p5.seq().matrix_coefficients == 9);
+        assert(p5.seq().chroma_sample_position == 2);
+        assert(p5.hdr().has_cll && p5.hdr().max_cll == 1000 && p5.hdr().max_fall == 250);
+        assert(p5.hdr().has_mdcv && p5.hdr().luminance_max == 0x0003E800u && p5.hdr().luminance_min == 0x10u);
+
+        // 6. Repeated identical HDR10 sequence header preserves HDR metadata;
+        //    switching to SDR (BT.709) or resetDpb() clears stale HDR metadata.
+        std::vector<uint8_t> tu_repeat = seq_hdr;
+        tu_repeat.insert(tu_repeat.end(), kf.begin(), kf.end());
+        assert(p5.parseSample(tu_repeat.data(), tu_repeat.size(), s5));
+        assert(p5.hdr().has_cll && p5.hdr().has_mdcv);
+
+        BitWriter sdr_bw;
+        sdr_bw.f(0, 3); sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.f(0, 5); sdr_bw.f(0, 12); sdr_bw.f(0, 5);
+        sdr_bw.f(11, 4); sdr_bw.f(11, 4); sdr_bw.f(63, 12); sdr_bw.f(63, 12);
+        sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.f(1, 1); sdr_bw.f(1, 1);
+        sdr_bw.f(0, 1); sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.f(1, 1); sdr_bw.f(1, 8); sdr_bw.f(1, 8); sdr_bw.f(1, 8); // BT.709 SDR
+        sdr_bw.f(0, 1); sdr_bw.f(0, 2); sdr_bw.f(0, 1); sdr_bw.f(0, 1);
+        sdr_bw.trailingBits();
+        auto seq_sdr = makeObu(AV1_OBU_SEQUENCE_HEADER, sdr_bw.buf);
+        std::vector<uint8_t> tu_sdr = seq_sdr;
+        tu_sdr.insert(tu_sdr.end(), kf.begin(), kf.end());
+        assert(p5.parseSample(tu_sdr.data(), tu_sdr.size(), s5));
+        assert(!p5.hdr().has_cll && !p5.hdr().has_mdcv);
+
+        assert(p5.parseSample(tu.data(), tu.size(), s5));
+        assert(p5.hdr().has_cll && p5.hdr().has_mdcv);
+        p5.resetDpb();
+        assert(!p5.hdr().has_cll && !p5.hdr().has_mdcv);
+    }
+
     printf("PASS: test_av1_parser all assertions succeeded\n");
     return 0;
 }

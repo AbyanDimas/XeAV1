@@ -21,12 +21,157 @@ struct XeAv1DecoderStorage {
     xeav1::Av1Parser *parser;
     xeav1::AvpHwDecoder *hw;
     std::mutex *mtx;
+    CMVideoFormatDescriptionRef fmt_desc;
     int32_t width;
     int32_t height;
+    int32_t min_pool_buffers;
     uint8_t bit_depth;
     bool full_range;
     bool invalidated;
 };
+
+static CFStringRef mapCicpPrimaries(uint8_t cp) {
+    switch (cp) {
+        case 1:  return kCVImageBufferColorPrimaries_ITU_R_709_2;
+        case 5:  return kCVImageBufferColorPrimaries_EBU_3213;
+        case 6:  return kCVImageBufferColorPrimaries_SMPTE_C;
+        case 9:  return kCVImageBufferColorPrimaries_ITU_R_2020;
+        case 12: return kCVImageBufferColorPrimaries_P3_D65;
+        default: return nullptr;
+    }
+}
+
+static CFStringRef mapCicpTransfer(uint8_t tc, double *out_gamma) {
+    *out_gamma = 0.0;
+    switch (tc) {
+        case 1:
+        case 6:
+        case 14:
+        case 15: return kCVImageBufferTransferFunction_ITU_R_709_2;
+        case 4:  *out_gamma = 2.2; return kCVImageBufferTransferFunction_UseGamma;
+        case 5:  *out_gamma = 2.8; return kCVImageBufferTransferFunction_UseGamma;
+        case 8:  return kCVImageBufferTransferFunction_Linear;
+        case 13: return kCVImageBufferTransferFunction_sRGB;
+        case 16: return kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
+        case 18: return kCVImageBufferTransferFunction_ITU_R_2100_HLG;
+        default: return nullptr;
+    }
+}
+
+static CFStringRef mapCicpMatrix(uint8_t mc) {
+    switch (mc) {
+        case 1:  return kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+        case 5:
+        case 6:  return kCVImageBufferYCbCrMatrix_ITU_R_601_4;
+        case 9:
+        case 10: return kCVImageBufferYCbCrMatrix_ITU_R_2020;
+        default: return nullptr;
+    }
+}
+
+static void attachColorAndHdrMetadata(CVPixelBufferRef pb,
+                                      const xeav1::Av1SeqHeader &seq,
+                                      const xeav1::Av1FrameHeader &fh,
+                                      const xeav1::Av1HdrMetadata &hdr,
+                                      CMFormatDescriptionRef fmt) {
+    if (!pb) return;
+    CFTypeRef prim = mapCicpPrimaries(seq.color_primaries);
+    if (!prim && fmt) prim = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_ColorPrimaries);
+    if (prim) CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, prim, kCVAttachmentMode_ShouldPropagate);
+
+    double gamma = 0.0;
+    CFTypeRef xfer = mapCicpTransfer(seq.transfer_characteristics, &gamma);
+    if (!xfer && fmt) xfer = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_TransferFunction);
+    if (xfer) {
+        CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, xfer, kCVAttachmentMode_ShouldPropagate);
+        if (gamma > 0.0) {
+            CFNumberRef g = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &gamma);
+            if (g) {
+                CVBufferSetAttachment(pb, kCVImageBufferGammaLevelKey, g, kCVAttachmentMode_ShouldPropagate);
+                CFRelease(g);
+            }
+        }
+    }
+
+    CFTypeRef mat = mapCicpMatrix(seq.matrix_coefficients);
+    if (!mat && fmt) mat = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_YCbCrMatrix);
+    if (mat) CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, mat, kCVAttachmentMode_ShouldPropagate);
+
+    CFTypeRef cloc = nullptr;
+    if (seq.chroma_sample_position == 1) cloc = kCVImageBufferChromaLocation_Left;
+    else if (seq.chroma_sample_position == 2) cloc = kCVImageBufferChromaLocation_TopLeft;
+    if (!cloc && fmt) cloc = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_ChromaLocationTopField);
+    if (cloc) CVBufferSetAttachment(pb, kCVImageBufferChromaLocationTopFieldKey, cloc, kCVAttachmentMode_ShouldPropagate);
+
+    if (hdr.has_cll) {
+        uint8_t cll[4] = {
+            (uint8_t)(hdr.max_cll >> 8), (uint8_t)(hdr.max_cll & 0xFF),
+            (uint8_t)(hdr.max_fall >> 8), (uint8_t)(hdr.max_fall & 0xFF)
+        };
+        CFDataRef d = CFDataCreate(kCFAllocatorDefault, cll, sizeof(cll));
+        if (d) {
+            CVBufferSetAttachment(pb, kCVImageBufferContentLightLevelInfoKey, d, kCVAttachmentMode_ShouldPropagate);
+            CFRelease(d);
+        }
+    } else if (fmt) {
+        CFTypeRef fcll = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_ContentLightLevelInfo);
+        if (fcll) CVBufferSetAttachment(pb, kCVImageBufferContentLightLevelInfoKey, fcll, kCVAttachmentMode_ShouldPropagate);
+    }
+
+    if (hdr.has_mdcv) {
+        // AV1 §5.8.3 stores primaries in R, G, B order as 0.16 fixed-point (1/65536).
+        // CTA-861.3 / CoreVideo expects G, B, R order in units of 0.00002 (1/50000).
+        // luminance_max is 24.8 fixed-point cd/m^2, luminance_min is 18.14 fixed-point cd/m^2;
+        // CTA-861.3 expects uint32 in units of 0.0001 cd/m^2.
+        auto toCtaXY = [](uint16_t v) -> uint16_t {
+            uint64_t s = ((uint64_t)v * 50000ULL + 32768ULL) >> 16;
+            return (uint16_t)(s > 50000ULL ? 50000ULL : s);
+        };
+        uint32_t lum_max_cta = (uint32_t)(((uint64_t)hdr.luminance_max * 10000ULL + 128ULL) >> 8);
+        uint32_t lum_min_cta = (uint32_t)(((uint64_t)hdr.luminance_min * 10000ULL + 8192ULL) >> 14);
+        auto w16 = [](uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)(v & 0xFF); };
+        auto w32 = [](uint8_t *p, uint32_t v) {
+            p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)(v & 0xFF);
+        };
+        uint8_t mdcv[24];
+        w16(mdcv + 0,  toCtaXY(hdr.primary_g[0]));   w16(mdcv + 2,  toCtaXY(hdr.primary_g[1]));
+        w16(mdcv + 4,  toCtaXY(hdr.primary_b[0]));   w16(mdcv + 6,  toCtaXY(hdr.primary_b[1]));
+        w16(mdcv + 8,  toCtaXY(hdr.primary_r[0]));   w16(mdcv + 10, toCtaXY(hdr.primary_r[1]));
+        w16(mdcv + 12, toCtaXY(hdr.white_point[0])); w16(mdcv + 14, toCtaXY(hdr.white_point[1]));
+        w32(mdcv + 16, lum_max_cta);
+        w32(mdcv + 20, lum_min_cta);
+        CFDataRef d = CFDataCreate(kCFAllocatorDefault, mdcv, sizeof(mdcv));
+        if (d) {
+            CVBufferSetAttachment(pb, kCVImageBufferMasteringDisplayColorVolumeKey, d, kCVAttachmentMode_ShouldPropagate);
+            CFRelease(d);
+        }
+    } else if (fmt) {
+        CFTypeRef fmdcv = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_MasteringDisplayColorVolume);
+        if (fmdcv) CVBufferSetAttachment(pb, kCVImageBufferMasteringDisplayColorVolumeKey, fmdcv, kCVAttachmentMode_ShouldPropagate);
+    }
+
+    if (fh.render_width > 0 && fh.render_height > 0 &&
+        fh.upscaled_width > 0 && fh.frame_height > 0 &&
+        (fh.render_width < fh.upscaled_width || fh.render_height < fh.frame_height)) {
+        CFMutableDictionaryRef ca = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        int32_t rw = (int32_t)fh.render_width, rh = (int32_t)fh.render_height, zero = 0;
+        CFNumberRef nrw = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &rw);
+        CFNumberRef nrh = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &rh);
+        CFNumberRef nz = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &zero);
+        if (ca && nrw && nrh && nz) {
+            CFDictionarySetValue(ca, kCVImageBufferCleanApertureWidthKey, nrw);
+            CFDictionarySetValue(ca, kCVImageBufferCleanApertureHeightKey, nrh);
+            CFDictionarySetValue(ca, kCVImageBufferCleanApertureHorizontalOffsetKey, nz);
+            CFDictionarySetValue(ca, kCVImageBufferCleanApertureVerticalOffsetKey, nz);
+            CVBufferSetAttachment(pb, kCVImageBufferCleanApertureKey, ca, kCVAttachmentMode_ShouldPropagate);
+        }
+        if (nz) CFRelease(nz);
+        if (nrh) CFRelease(nrh);
+        if (nrw) CFRelease(nrw);
+        if (ca) CFRelease(ca);
+    }
+}
 
 static bool extractAv1CAtom(CMFormatDescriptionRef fmt, const uint8_t **out_bytes, size_t *out_len) {
     if (!fmt) return false;
@@ -118,6 +263,10 @@ static void base_finalize(CMBaseObjectRef obj) {
         delete st->parser;
         st->parser = nullptr;
     }
+    if (st->fmt_desc) {
+        CFRelease(st->fmt_desc);
+        st->fmt_desc = nullptr;
+    }
     if (st->mtx) {
         delete st->mtx;
         st->mtx = nullptr;
@@ -151,11 +300,26 @@ static OSStatus base_copy_property(CMBaseObjectRef obj, CFStringRef key, CFAlloc
         *(CFTypeRef *)valueOut = CFNumberCreate(alloc ? alloc : kCFAllocatorDefault, kCFNumberSInt32Type, &zero);
         return noErr;
     }
+    if (CFEqual(key, kVTDecompressionPropertyKey_OutputPoolRequestedMinimumBufferCount)) {
+        int32_t count = st->min_pool_buffers;
+        *(CFTypeRef *)valueOut = CFNumberCreate(alloc ? alloc : kCFAllocatorDefault, kCFNumberSInt32Type, &count);
+        return noErr;
+    }
     return kVTPropertyNotSupportedErr;
 }
 
-static OSStatus base_set_property(CMBaseObjectRef, CFStringRef key, CFTypeRef) {
+static OSStatus base_set_property(CMBaseObjectRef obj, CFStringRef key, CFTypeRef value) {
     if (!key) return kVTParameterErr;
+    if (CFEqual(key, kVTDecompressionPropertyKey_OutputPoolRequestedMinimumBufferCount)) {
+        auto *st = (XeAv1DecoderStorage *)CMBaseObjectGetDerivedStorage(obj);
+        if (!st || !value || CFGetTypeID(value) != CFNumberGetTypeID()) return kVTParameterErr;
+        int32_t count = 0;
+        if (!CFNumberGetValue((CFNumberRef)value, kCFNumberSInt32Type, &count)) return kVTParameterErr;
+        if (count < 0) count = 0;
+        if (count > 64) count = 64;
+        st->min_pool_buffers = count;
+        return noErr;
+    }
     if (CFEqual(key, kVTDecompressionPropertyKey_RealTime) ||
         CFEqual(key, kVTDecompressionPropertyKey_ThreadCount) ||
         CFEqual(key, kVTDecompressionPropertyKey_MaximizePowerEfficiency) ||
@@ -182,6 +346,8 @@ static OSStatus vd_start_session(VTVideoDecoderRef dec, VTVideoDecoderSession se
     std::lock_guard<std::mutex> lk(*st->mtx);
     st->session = session;
     st->invalidated = false;
+    if (st->fmt_desc) CFRelease(st->fmt_desc);
+    st->fmt_desc = (CMVideoFormatDescriptionRef)CFRetain(fmt);
 
     CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(fmt);
     st->width = dims.width > 0 ? dims.width : 64;
@@ -281,11 +447,21 @@ static OSStatus vd_decode_frame(VTVideoDecoderRef dec, VTVideoDecoderFrame frame
 
     CVPixelBufferPoolRef vt_pool = VTDecoderSessionGetPixelBufferPool(st->session);
     CVPixelBufferRef shown_pb = nullptr;
+    const xeav1::Av1FrameHeader *shown_fh = nullptr;
 
     for (size_t i = 0; i < tu.frames.size(); i++) {
         CVPixelBufferRef pb = nullptr;
-        if (!st->hw->decodeFrame(seq, tu.frames[i], tu.frame_tiles[i],
-                                 sample_bytes, total_len, vt_pool, st->full_range, &pb)) {
+        bool ok = st->hw->decodeFrame(seq, tu.frames[i], tu.frame_tiles[i],
+                                      sample_bytes, total_len, vt_pool, st->full_range, &pb);
+        if (!ok) {
+            // One-shot recovery after sleep/wake or GPU context reset.
+            // Retry immediately if this frame is self-contained (key frame).
+            if (st->hw->init() && tu.frames[i].frame_type == xeav1::AV1_KEY_FRAME) {
+                ok = st->hw->decodeFrame(seq, tu.frames[i], tu.frame_tiles[i],
+                                         sample_bytes, total_len, vt_pool, st->full_range, &pb);
+            }
+        }
+        if (!ok) {
             if (shown_pb) CVPixelBufferRelease(shown_pb);
             VTDecoderSessionEmitDecodedFrame(st->session, frame, kVTVideoDecoderMalfunctionErr, 0, nullptr);
             return kVTVideoDecoderMalfunctionErr;
@@ -293,10 +469,12 @@ static OSStatus vd_decode_frame(VTVideoDecoderRef dec, VTVideoDecoderFrame frame
         if (pb) {
             if (shown_pb) CVPixelBufferRelease(shown_pb);
             shown_pb = pb;
+            shown_fh = &tu.frames[i];
         }
     }
 
     if (shown_pb && !(frameFlags & kVTDecodeFrame_DoNotOutputFrame)) {
+        attachColorAndHdrMetadata(shown_pb, seq, shown_fh ? *shown_fh : tu.frames.back(), st->parser->hdr(), st->fmt_desc);
         OSStatus emit_st = VTDecoderSessionEmitDecodedFrame(st->session, frame, noErr, 0, shown_pb);
         CVPixelBufferRelease(shown_pb);
         return emit_st;
@@ -323,6 +501,7 @@ static OSStatus vd_copy_supported_properties(VTVideoDecoderRef, CFDictionaryRef 
     CFDictionarySetValue(dict, kVTDecompressionPropertyKey_MaximizePowerEfficiency, empty);
     CFDictionarySetValue(dict, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, empty);
     CFDictionarySetValue(dict, kVTDecompressionPropertyKey_PixelBufferPoolIsShared, empty);
+    CFDictionarySetValue(dict, kVTDecompressionPropertyKey_OutputPoolRequestedMinimumBufferCount, empty);
     CFRelease(empty);
     *out = dict;
     return noErr;

@@ -149,6 +149,7 @@ static const int16_t kSegFeatureMax[AV1_SEG_LVL_MAX] = {255, 63, 63, 63, 63, 7, 
 
 void Av1Parser::resetDpb() {
     memset(dpb_, 0, sizeof(dpb_));
+    hdr_ = {};
     seen_frame_header_ = false;
     cur_tiles_.clear();
 }
@@ -312,6 +313,9 @@ bool Av1Parser::parseSequenceHeader(const uint8_t *data, size_t size) {
     } else {
         s.matrix_coefficients = 2;
     }
+    s.color_primaries = cp;
+    s.transfer_characteristics = tc;
+    s.chroma_sample_position = 0;
     if (s.mono_chrome) {
         s.color_range = br.f(1) != 0;
         s.subsampling_x = true;
@@ -340,7 +344,7 @@ bool Av1Parser::parseSequenceHeader(const uint8_t *data, size_t size) {
             }
         }
         if (s.subsampling_x && s.subsampling_y) {
-            br.f(2); // chroma_sample_position
+            s.chroma_sample_position = (uint8_t)br.f(2);
         }
         s.separate_uv_delta_q = br.f(1) != 0;
     }
@@ -348,6 +352,14 @@ bool Av1Parser::parseSequenceHeader(const uint8_t *data, size_t size) {
     s.film_grain_params_present = br.f(1) != 0;
 
     if (!br.ok()) return false;
+    // Clear stale HDR10 CLL/MDCV metadata on HDR->SDR or colorimetry switches,
+    // while preserving it across repeated identical HDR sequence headers.
+    const bool is_hdr = (s.transfer_characteristics == 16 || s.transfer_characteristics == 18);
+    if (!is_hdr ||
+        (seq_.valid && (s.color_primaries != seq_.color_primaries ||
+                        s.transfer_characteristics != seq_.transfer_characteristics))) {
+        hdr_ = {};
+    }
     s.valid = true;
     seq_ = s;
     return true;
@@ -380,9 +392,16 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
             if (s.frame_id_numbers_present) {
                 br.f((int)id_len);
             }
-            if (dpb_[fh.frame_to_show_map_idx].valid &&
-                dpb_[fh.frame_to_show_map_idx].frame_type == AV1_KEY_FRAME) {
-                fh.refresh_frame_flags = all_frames;
+            if (dpb_[fh.frame_to_show_map_idx].valid) {
+                const auto &shown = dpb_[fh.frame_to_show_map_idx];
+                fh.upscaled_width = shown.width;
+                fh.frame_width = shown.width;
+                fh.frame_height = shown.height;
+                fh.render_width = shown.render_width;
+                fh.render_height = shown.render_height;
+                if (shown.frame_type == AV1_KEY_FRAME) {
+                    fh.refresh_frame_flags = all_frames;
+                }
             }
             br.byteAlign();
             *consumed_bits = br.pos();
@@ -606,6 +625,7 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
                 found = br.f(1) != 0;
                 if (found) {
                     const auto &rs = dpb_[fh.ref_frame_idx[i]];
+                    if (!rs.valid || !rs.width || !rs.height) return false;
                     fh.frame_width = rs.width;
                     fh.frame_height = rs.height;
                     fh.render_width = rs.render_width;
@@ -665,7 +685,7 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
             while (fh.tile_cols_log2 < max_log2_cols && br.f(1)) fh.tile_cols_log2++;
             uint32_t tile_w_sb = (sb_cols + (1u << fh.tile_cols_log2) - 1u) >> fh.tile_cols_log2;
             uint16_t i = 0;
-            for (uint32_t start = 0; start < sb_cols; start += tile_w_sb, i++) {
+            for (uint32_t start = 0; start < sb_cols && i < AV1_MAX_TILE_COLS; start += tile_w_sb, i++) {
                 fh.tile_col_start_sb[i] = (uint16_t)start;
                 uint32_t end = std::min(start + tile_w_sb, sb_cols);
                 fh.width_in_sbs_minus_1[i] = (uint16_t)(end - start - 1u);
@@ -678,7 +698,7 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
             while (fh.tile_rows_log2 < max_log2_rows && br.f(1)) fh.tile_rows_log2++;
             uint32_t tile_h_sb = (sb_rows + (1u << fh.tile_rows_log2) - 1u) >> fh.tile_rows_log2;
             uint16_t j = 0;
-            for (uint32_t start = 0; start < sb_rows; start += tile_h_sb, j++) {
+            for (uint32_t start = 0; start < sb_rows && j < AV1_MAX_TILE_ROWS; start += tile_h_sb, j++) {
                 fh.tile_row_start_sb[j] = (uint16_t)start;
                 uint32_t end = std::min(start + tile_h_sb, sb_rows);
                 fh.height_in_sbs_minus_1[j] = (uint16_t)(end - start - 1u);
@@ -1018,7 +1038,8 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
         fh.apply_grain = br.f(1) != 0;
         if (fh.apply_grain) {
             br.f(16); // grain_seed
-            bool update_grain = (fh.frame_type == AV1_INTER_FRAME) ? (br.f(1) != 0) : true;
+            bool update_grain = (fh.frame_type == AV1_INTER_FRAME || fh.frame_type == AV1_SWITCH_FRAME)
+                                ? (br.f(1) != 0) : true;
             if (!update_grain) {
                 br.f(3);
             } else {
@@ -1040,9 +1061,9 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
                 if (chroma_from_luma || ncb > 0) for (int i = 0; i < nuv_ar; i++) br.f(8);
                 if (chroma_from_luma || ncr > 0) for (int i = 0; i < nuv_ar; i++) br.f(8);
                 br.f(2); br.f(2);
-                if (!chroma_from_luma && (ncb > 0 || ncr > 0)) {
-                    br.f(8); br.f(8); br.f(9);
-                    br.f(8); br.f(8); br.f(9);
+                if (!chroma_from_luma) {
+                    if (ncb > 0) { br.f(8); br.f(8); br.f(9); }
+                    if (ncr > 0) { br.f(8); br.f(8); br.f(9); }
                 }
                 br.f(1); br.f(1);
             }
@@ -1181,6 +1202,33 @@ bool Av1Parser::parseSample(const uint8_t *data, size_t size, Av1Sample &out) {
         case AV1_OBU_SEQUENCE_HEADER:
             if (!parseSequenceHeader(obu, sz)) return false;
             break;
+        case AV1_OBU_METADATA: {
+            size_t mpos = 0;
+            uint64_t mtype = 0;
+            if (readLeb128(obu, sz, &mpos, &mtype)) {
+                if (mtype == 1u && sz - mpos >= 4u) { // METADATA_TYPE_HDR_CLL
+                    hdr_.max_cll = (uint16_t)(((uint16_t)obu[mpos] << 8) | obu[mpos + 1]);
+                    hdr_.max_fall = (uint16_t)(((uint16_t)obu[mpos + 2] << 8) | obu[mpos + 3]);
+                    hdr_.has_cll = true;
+                } else if (mtype == 2u && sz - mpos >= 24u) { // METADATA_TYPE_HDR_MDCV
+                    auto r16 = [&](size_t off) -> uint16_t {
+                        return (uint16_t)(((uint16_t)obu[mpos + off] << 8) | obu[mpos + off + 1]);
+                    };
+                    auto r32 = [&](size_t off) -> uint32_t {
+                        return ((uint32_t)obu[mpos + off] << 24) | ((uint32_t)obu[mpos + off + 1] << 16) |
+                               ((uint32_t)obu[mpos + off + 2] << 8) | (uint32_t)obu[mpos + off + 3];
+                    };
+                    hdr_.primary_r[0] = r16(0);  hdr_.primary_r[1] = r16(2);
+                    hdr_.primary_g[0] = r16(4);  hdr_.primary_g[1] = r16(6);
+                    hdr_.primary_b[0] = r16(8);  hdr_.primary_b[1] = r16(10);
+                    hdr_.white_point[0] = r16(12); hdr_.white_point[1] = r16(14);
+                    hdr_.luminance_max = r32(16);
+                    hdr_.luminance_min = r32(20);
+                    hdr_.has_mdcv = true;
+                }
+            }
+            break;
+        }
         case AV1_OBU_FRAME_HEADER: {
             size_t cbits = 0;
             if (!parseFrameHeader(obu, sz, &cbits)) return false;

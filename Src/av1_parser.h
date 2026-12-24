@@ -92,9 +92,25 @@ struct Av1SeqHeader {
     bool color_range = false;
     bool subsampling_x = true;
     bool subsampling_y = true;
+    uint8_t color_primaries = 2;
+    uint8_t transfer_characteristics = 2;
     uint8_t matrix_coefficients = 2;
+    uint8_t chroma_sample_position = 0; // 0=UNKNOWN, 1=VERTICAL, 2=COLOCATED
     bool separate_uv_delta_q = false;
     bool film_grain_params_present = false;
+};
+
+struct Av1HdrMetadata {
+    bool has_cll = false;
+    uint16_t max_cll = 0;
+    uint16_t max_fall = 0;
+    bool has_mdcv = false;
+    uint16_t primary_r[2] = {};
+    uint16_t primary_g[2] = {};
+    uint16_t primary_b[2] = {};
+    uint16_t white_point[2] = {};
+    uint32_t luminance_max = 0;
+    uint32_t luminance_min = 0;
 };
 
 struct Av1GlobalMotion {
@@ -255,12 +271,14 @@ public:
     bool parseSample(const uint8_t *data, size_t size, Av1Sample &out);
 
     const Av1SeqHeader &seq() const { return seq_; }
+    const Av1HdrMetadata &hdr() const { return hdr_; }
     const Av1RefSlotInfo *dpb() const { return dpb_; }
     void resetDpb();
     void updateDpbForFrame(const Av1FrameHeader &fh, uint8_t last_active_id, bool pre_skip);
 
 private:
     Av1SeqHeader seq_;
+    Av1HdrMetadata hdr_;
     Av1RefSlotInfo dpb_[AV1_NUM_REF_FRAMES];
     bool seen_frame_header_ = false;
     Av1FrameHeader cur_fh_;

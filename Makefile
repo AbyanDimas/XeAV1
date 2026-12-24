@@ -1,7 +1,7 @@
 CXX          ?= clang++
 MKDIR        := mkdir -p
 BUILD        := build
-VERSION      ?= 1.0.0
+VERSION      ?= 1.0.5
 
 MACKERNELSDK ?= deps/MacKernelSDK
 LILU_RES     ?= deps/Lilu
