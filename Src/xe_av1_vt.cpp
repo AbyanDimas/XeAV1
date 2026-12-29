@@ -213,7 +213,7 @@ static void applyPixelBufferAttributes(XeAv1DecoderStorage *st) {
     int32_t fmt32 = (int32_t)pixfmt;
     int32_t w = st->width > 0 ? st->width : 64;
     int32_t h = st->height > 0 ? st->height : 64;
-    int32_t align = 64;
+    int32_t align = 128;
 
     CFNumberRef cf_fmt = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &fmt32);
     CFNumberRef cf_w = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &w);

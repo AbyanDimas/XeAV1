@@ -999,7 +999,7 @@ bool Av1Parser::parseFrameHeader(const uint8_t *data, size_t size, size_t *consu
             int mx = 1 << abs_bits;
             int r = (fh.primary_ref_frame == AV1_PRIMARY_REF_NONE ? round : prev_ref.wm[ref].wmmat[idx]) >> prec_diff;
             int v = br.decodeSignedSubexpWithRef(-mx, mx + 1, r - sub);
-            fh.wm[ref].wmmat[idx] = ((v + sub) << prec_diff);
+            fh.wm[ref].wmmat[idx] = (int32_t)((uint32_t)(v + sub) << prec_diff);
         };
         for (int ref = 0; ref < AV1_REFS_PER_FRAME; ref++) {
             uint8_t type = 0;

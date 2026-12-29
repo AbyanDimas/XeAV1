@@ -197,11 +197,11 @@ bool AvpHwDecoder::init() {
     io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IntelAccelerator"));
     if (!svc) return false;
     dev_ = IOAccelDeviceCreateWithAPIProperty(svc, "GVA");
-    IOObjectRelease(svc);
-    if (!dev_) return false;
+    if (!dev_) { IOObjectRelease(svc); return false; }
     shared_ = IOAccelSharedCreate(dev_);
-    if (!shared_) { teardown(); return false; }
+    if (!shared_) { IOObjectRelease(svc); teardown(); return false; }
     ctx_ = IOAccelContextCreate(shared_, 0x101);
+    IOObjectRelease(svc);
     if (!ctx_) { teardown(); return false; }
 
     if (IOAccelVideoContextGetSidebandBuffer(ctx_, &sb_base_, &sb_size_) != 0 || !sb_base_) {
@@ -264,7 +264,7 @@ CVPixelBufferRef AvpHwDecoder::acquirePixelBuffer(CVPixelBufferPoolRef vt_pool, 
     if (!own_pool_) {
         CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFDictionaryRef empty = CFDictionaryCreate(nullptr, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        int32_t f32 = (int32_t)fmt, wi = (int32_t)w, hi = (int32_t)h, align = 64;
+        int32_t f32 = (int32_t)fmt, wi = (int32_t)w, hi = (int32_t)h, align = 128;
         CFNumberRef nf = CFNumberCreate(nullptr, kCFNumberSInt32Type, &f32);
         CFNumberRef nw = CFNumberCreate(nullptr, kCFNumberIntType, &wi);
         CFNumberRef nh = CFNumberCreate(nullptr, kCFNumberIntType, &hi);
